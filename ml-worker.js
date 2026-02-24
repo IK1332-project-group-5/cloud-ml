@@ -1,0 +1,33 @@
+function segmentTrips(rows) {
+    const trips = [];
+    let i = 0;
+
+    while (i < rows.length) {
+        while (i < rows.length && rows[i].moving !== true) i++;
+        if (i >= rows.length) break;
+
+        const startIdx = i;
+        while (i < rows.length && rows[i].moving === true) i++;
+        const endIdx = i - 1;
+
+        const startId = rows[startIdx].id;
+        const endId = rows[endIdx].id;
+        const durationRows = endId - startId + 1;
+
+        let startFloor = null;
+        for (let k = startIdx; k <= endIdx; k++) {
+            const f = rows[k].floor;
+            if (f !== null && f !== undefined) { startFloor = f; break; }
+        }
+
+        let endFloor = null;
+        for (let k = endIdx; k >= startIdx; k--) {
+            const f = rows[k].floor;
+            if (f !== null && f !== undefined) { endFloor = f; break; }
+        }
+
+        trips.push({ startId, endId, durationRows, startFloor, endFloor });
+    }
+
+    return trips;
+}
