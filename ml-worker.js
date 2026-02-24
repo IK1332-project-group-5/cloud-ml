@@ -31,3 +31,27 @@ function segmentTrips(rows) {
 
     return trips;
 }
+
+function smoothMovingMajority(rows, windowSize = 3) {
+    if (windowSize < 1 || windowSize % 2 === 0) {
+        throw new Error("windowSize must be an odd integer >= 1");
+    }
+    const half = Math.floor(windowSize / 2);
+
+    const output = rows.map(r => ({ ...r }));
+
+    for (let i = 0; i < rows.length; i++) {
+        let trueCount = 0;
+        let count = 0;
+
+        for (let j = i - half; j <= i + half; j++) {
+            if (j < 0 || j >= rows.length) continue;
+            count++;
+            if (rows[j].moving === true) trueCount++;
+        }
+
+        output[i].moving = trueCount > (count / 2);
+    }
+
+    return output;
+}
