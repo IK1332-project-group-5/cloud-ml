@@ -1,3 +1,5 @@
+const { Pool } = require("pg");
+
 function segmentTrips(rows) {
     const trips = [];
     let i = 0;
@@ -54,4 +56,15 @@ function smoothMovingMajority(rows, windowSize = 3) {
     }
 
     return output;
+}
+
+function keepValidTrips(trips) {
+    return trips.filter(
+        (t) =>
+            t.startFloor !== null &&
+            t.endFloor !== null &&
+            t.startFloor !== t.endFloor &&
+            t.durationRows >= MIN_TRIP_ROWS &&
+            t.durationRows <= MAX_TRIP_ROWS
+    );
 }
