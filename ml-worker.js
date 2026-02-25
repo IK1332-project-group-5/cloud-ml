@@ -73,4 +73,61 @@ function keepValidTrips(trips) {
             t.durationRows >= MIN_TRIP_ROWS &&
             t.durationRows <= MAX_TRIP_ROWS
     );
-}
+};
+
+async function extractTripsFromDatabase({ windowSize = WINDOW_SIZE } = {}) {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const cursorRow = await client.query(
+            "SELECT value FROM ml_state WHERE key='last_processed_id' FOR UPDATE"
+        );
+        const lastProcessedRow = Number(cursorRow.rows[0].value);
+
+        const telemetryRes = await client.query(
+            `SELECT id, moving, floor
+            FROM telemetry
+            WHERE id > $1
+            ORDER BY id ASC`,
+            [lastProcessedRow]
+        );
+
+        const rows = telemetryRes.rows;
+
+        if (rows.length === 0) {
+            await client.query("COMMIT");
+            return { tripsInserted: 0, lastProcessedRow };
+        };
+
+        const smoothedRows = smoothMovingMajority(rows, windowSize);
+        const trips = keepValidTrips(segmentTrips(smoothed));
+
+        let inserted = 0;
+
+        for (const t of trips) {
+            const r = await client.query(
+                `INSERT INTO trips (start_telemetry_id, end_telemetry_id, start_floor, end_floor, duration)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (start_telemetry_id, end_telemetry_id) DO NOTHING`,
+                [t.startId, t.endId, t.startFloor, t.endFloor, t.durationRows]
+            );
+            inserted += r.rowCount;
+        };
+
+        const newLastRow = rows[rows.length - 1].id;
+        await client.query(
+            "UPDATE ml_state SET value=$1 WHERE key='last_processed_id'",
+            [newLastRow]
+        );
+
+        await client.query("COMMIT");
+        return { tripsInserted: inserted, lastProcessedRow };
+    } catch (error) {
+        await client.query("ROLLBACK");
+        console.log(error);
+        throw error;
+    } finally {
+        client.release();
+    }
+};
+
