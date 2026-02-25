@@ -131,3 +131,106 @@ async function extractTripsFromDatabase({ windowSize = WINDOW_SIZE } = {}) {
     }
 };
 
+async function linearModel() {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+
+        const mlStateRes = await client.query(
+            "SELECT value FROM ml_state WHERE key='last_processed_id'"
+        );
+        const lastTrainedTripId = Number(mlStateRes.rows[0].value);
+
+        const maxTripsRes = await client.query(
+            "SELECT COALESCE(MAX(id), 0) AS max_id FROM trips"
+        );
+        const maxTripId = Number(maxTripRes.rows[0].max_id);
+
+        if (maxTripId <= lastTrainedTripId) {
+            await client.query("COMMIT");
+            return { trained: false, reason: "no_new_trips", lastTrainedTripId, maxTripId };
+        };
+
+        // Training data: x = absolute floor difference, y = duration of trip
+        const dataRes = await client.query(
+            `SELECT ABS(end_floor - start_floor) AS x
+            duration::double precision AS y
+            FROM trips
+            WHERE start_floor <> end_floor
+            AND duration BETWEEN $1 AND $2`,
+            [MIN_TRIP_ROWS, MAX_TRIP_ROWS]
+        );
+
+        const data = dataRes.rows;
+        const n = data.length;
+
+        if (n < MIN_TRIPS_TO_TRAIN) {
+            await client.query("COMMIT");
+            return { trained: false, reason: "not_enough_trips", n, minTrips: MIN_TRIPS_TO_TRAIN };
+        };
+
+        // Calculate means for x and y
+        let sumX = 0;
+        let sumY = 0;
+        for (const r of data) {
+            sumX += Number(r.x);
+            sumY += Number(r.y);
+        }
+
+        // Use least squares to find beta1 and beta0
+        let sxx = 0;
+        let sxy = 0;
+        for (const r of data) {
+            const dx = Number(r.x) - meanX;
+            const dy = Number(r.y) - meanY;
+            sxx += dx * dx;
+            sxy += dx * dy;
+        }
+
+        if (sxx === 0) {
+            await client.query("COMMIT");
+            return { trained: false, reason: "sxx_zero_need_varied_floor_diffs" };
+        }
+
+        const beta1 = sxy / sxx;
+        const beta0 = meanY - beta1 * meanX;
+
+        // Find sigma and R^2
+        let sse = 0;
+        let sst = 0;
+        for (const r of data) {
+            const x = Number(r.x);
+            const y = Number(r.y);
+            const yhat = beta0 + beta1 * x;
+            const err = y - yhat;
+            sse += err * err;
+
+            const dy = y - meanY;
+            sst += dy * dy;
+        }
+        const sigma = Math.sqrt(sse / Math.max(1, n - 2));
+        const r2 = sst > 0 ? 1 - sse / sst : null;
+
+
+        await client.query(
+            `INSERT INTO linear_travel_model (beta0, beta1, sigma, r2, n)
+            VALUES ($1, $2, $3, $4, $5)`,
+            [beta0, beta1, sigma, r2, n]
+        );
+
+        await client.query(
+            "UPDATE ml_state SET value=$1 WHERE key='last_trained_trip_id'",
+            [maxTripId]
+        );
+
+        await client.query("COMMIT");
+        return { trained: true, beta0, beta1, sigma, r2, n, trainedUpToTripId: maxTripId };
+    } catch (error) {
+        await client.query("ROLLBACK");
+        console.log(error);
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
