@@ -238,3 +238,32 @@ function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function main() {
+    console.table({
+        POLL_MS,
+        WINDOW_SIZE,
+        MIN_TRIP_ROWS,
+        MAX_TRIP_ROWS,
+        MIN_TRIPS_TO_TRAIN
+    });
+
+    await pool.query("SELECT 1");
+    console.log("Connection to database successful.");
+
+    while (true) {
+        const ts = new Date().toISOString();
+        try {
+            const extracted = await extractTripsFromDatabase({ windowSize: WINDOW_SIZE });
+            console.log(`[${ts}] extractTripsFromDb:`, extracted);
+
+            const trained = await linearModel();
+            console.log(`[${ts}] trainLinearModel:`, trained);
+        } catch (error) {
+            console.log(`[${ts}] ML Worker loop error:`, error);
+        }
+
+        await sleep(POLL_MS);
+    }
+
+}
+
