@@ -1,6 +1,12 @@
 require("dotenv").config();
 const { Pool } = require("pg");
 
+const POLL_MS = Number(process.env.POLL_MS);
+const WINDOW_SIZE = Number(process.env.WINDOW_SIZE);
+const MIN_TRIP_ROWS = Number(process.env.MIN_TRIP_ROWS);
+const MAX_TRIP_ROWS = Number(process.env.MAX_TRIP_ROWS);
+const MIN_TRIPS_TO_TRAIN = Number(process.env.MIN_TRIPS_TO_TRAIN);
+
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: { rejectUnauthorized: false },
@@ -100,7 +106,7 @@ async function extractTripsFromDatabase({ windowSize = WINDOW_SIZE } = {}) {
         };
 
         const smoothedRows = smoothMovingMajority(rows, windowSize);
-        const trips = keepValidTrips(segmentTrips(smoothed));
+        const trips = keepValidTrips(segmentTrips(smoothedRows));
 
         let inserted = 0;
 
@@ -137,14 +143,14 @@ async function linearModel() {
         await client.query("BEGIN");
 
         const mlStateRes = await client.query(
-            "SELECT value FROM ml_state WHERE key='last_processed_id'"
+            "SELECT value FROM ml_state WHERE key='last_trained_trip_id'"
         );
         const lastTrainedTripId = Number(mlStateRes.rows[0].value);
 
         const maxTripsRes = await client.query(
             "SELECT COALESCE(MAX(id), 0) AS max_id FROM trips"
         );
-        const maxTripId = Number(maxTripRes.rows[0].max_id);
+        const maxTripId = Number(maxTripsRes.rows[0].max_id);
 
         if (maxTripId <= lastTrainedTripId) {
             await client.query("COMMIT");
@@ -153,7 +159,7 @@ async function linearModel() {
 
         // Training data: x = absolute floor difference, y = duration of trip
         const dataRes = await client.query(
-            `SELECT ABS(end_floor - start_floor) AS x
+            `SELECT ABS(end_floor - start_floor) AS x,
             duration::double precision AS y
             FROM trips
             WHERE start_floor <> end_floor
@@ -176,6 +182,8 @@ async function linearModel() {
             sumX += Number(r.x);
             sumY += Number(r.y);
         }
+        const meanX = sumX / n;
+        const meanY = sumY / n;
 
         // Use least squares to find beta1 and beta0
         let sxx = 0;
@@ -264,6 +272,19 @@ async function main() {
 
         await sleep(POLL_MS);
     }
+};
 
-}
+process.on("SIGINT", async () => {
+    console.log("Shutting down...");
+    try {
+        await pool.end();
+    } finally {
+        process.exit(0);
+    }
+});
+
+main().catch((e) => {
+    console.error("Fatal error:", e);
+    process.exit(1);
+});
 
